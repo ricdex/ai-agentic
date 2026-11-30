@@ -7,6 +7,7 @@ include =
     module-05-production/examples/guardrails.py
     module-06-rag-memory/examples/05_advanced_retrieval.py
     module-06-rag-memory/examples/06_agentic_rag.py
+    module-08-mcp/examples/03_operation_catalog.py
 
 [report]
 fail_under = 80

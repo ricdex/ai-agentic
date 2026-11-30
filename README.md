@@ -103,7 +103,7 @@ final-project/                ← Software Factory: Issue → Triage → Impleme
 ── Avanzado ──────────────────────────────────────────────────────
 module-06-rag-memory/         ← RAG (hybrid, rerank, agentic), embeddings, memoria
 module-07-structured-outputs/ ← Schema enforcement, Pydantic, extracción
-module-08-mcp/                ← Model Context Protocol (estándar emergente)
+module-08-mcp/                ← Model Context Protocol + descubrimiento progresivo de tools
 module-09-streaming/          ← Streaming, TTFT, SSE para frontend
 module-10-evals/              ← Eval suites, LLM-as-Judge, regresiones en CI
 module-11-deployment/         ← Lambda, containers, IaC, secrets, health checks
