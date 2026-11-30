@@ -212,7 +212,7 @@ Si quitás cualquiera de las tres, la exfiltración deja de ser posible. Los gua
 |---|---|---|
 | **1. Input** | Validar tamaño y forma; redactar PII **antes** de loguear | `validate_input`, `redact_pii` |
 | **2. Datos ≠ instrucciones** | Envolver contenido externo en delimitadores con un nonce aleatorio y declarar en el system prompt que es dato | `wrap_untrusted` + `UNTRUSTED_POLICY` |
-| **3. Acciones** (la más importante) | Allowlist de tools, validación de argumentos, egress solo a dominios permitidos, aprobación humana para lo irreversible | `ToolPolicy.check` |
+| **3. Acciones** (la más importante) | Allowlist de tools, validación de argumentos, egress solo a dominios permitidos, nivel de riesgo por operación, credenciales fuera del contexto | `ToolPolicy.check`, `CredentialBroker` |
 | **4. Output** | Bloquear secretos en respuestas **y en los argumentos de tools** | `check_output` |
 
 ```python
@@ -220,17 +220,56 @@ policy = ToolPolicy(
     rules={
         "read_file":  ToolRule(validate=relative_path_only),
         "fetch_url":  ToolRule(url_args=("url",)),                       # egress controlado
-        "send_email": ToolRule(irreversible=True,
+        "create_ticket": ToolRule(risk=Risk.LOW_RISK_WRITE),             # ejecuta + audita
+        "send_email": ToolRule(risk=Risk.SENSITIVE_WRITE,                # confirmación
                                validate=internal_recipients_only("acme.com")),
+        "merge_pr":   ToolRule(risk=Risk.DESTRUCTIVE),                   # aprobación explícita
     },
     allowed_domains={"github.com", "docs.python.org"},
 )
 
 # Cada tool call pasa por un único punto de control
-result = guarded_tool_call(tool, args, policy, execute, approve=ask_human)
+result = guarded_tool_call(tool, args, policy, execute, approve=ask_human, auditor=audit_log)
 ```
 
 Un rechazo vuelve al modelo como `tool_result` con `is_error`: el agente puede replanificar, pero no saltearse la política. La política vive **en tu código**, no en el prompt: un modelo engañado no puede convencer a un `if`.
+
+**5. Nivel de riesgo: no todas las tools válidas se ejecutan igual**
+
+`search_customer()` y `refund_customer(18000)` pueden ser tools perfectamente válidas, pero obviamente no comparten semántica de ejecución. Que el agente *decida* hacer algo no significa que deba ocurrir. Cada operación tiene un nivel de riesgo y el harness decide qué hacer con él:
+
+| Riesgo | Qué hace el harness | Ejemplo |
+|---|---|---|
+| `READ` | Ejecuta | `search_customer`, `read_file` |
+| `LOW_RISK_WRITE` | Ejecuta **y audita** | `create_ticket`, `add_comment` |
+| `SENSITIVE_WRITE` | Pide **confirmación** | `send_email`, `update_customer` |
+| `DESTRUCTIVE` | Pide **aprobación explícita** | `refund_customer`, `merge_pr`, `delete_data` |
+
+El camino real de ejecución no es "el modelo llama una tool": es **intención → operación → política → permiso → riesgo → ejecutar o esperar a un humano**. Todo lo que escribe queda en el log de auditoría (con args redactados), incluidos los rechazos y las decisiones humanas.
+
+La aprobación **no depende de que el modelo decida pedirla**: la impone la política. Si no hay un approver síncrono (tareas largas, workers en background), `guarded_tool_call` no ejecuta ni falla: devuelve una `PendingAction` estructurada que la superficie renderiza como Aprobar / Rechazar, y `resume_pending` la reanuda. La aprobación queda atada a un *fingerprint* de los args exactos: si alguien los cambia después de aprobar, no se ejecuta. Ver el protocolo completo en el [Módulo 2, sección 2.3](../module-02-workflow-design/README.md#23-human-in-the-loop-cuándo-y-por-qué).
+
+**6. Capability ≠ credencial**
+
+El anti-patrón es dejar `STRIPE_API_KEY` o `GITHUB_TOKEN` cerca del contexto del modelo: en el system prompt, en un archivo que el agente puede leer o en los args de una tool. El modelo debe saber **"puedo leer facturas"**, nunca **"acá está el token OAuth"**.
+
+```
+modelo ──(tool + args: solo intención)──▶ política ──▶ broker ──(inyecta credencial)──▶ API
+                                                         ▲
+                                              secret manager / token exchange
+```
+
+```python
+broker = CredentialBroker(
+    secret_source=secrets_manager.get,                 # o token exchange por usuario
+    bindings={"list_invoices": "BILLING_API_TOKEN"},   # tool → nombre del secreto
+)
+system_prompt += broker.describe_permissions({"list_invoices": "Podés leer facturas"})
+execute = broker.executor({"list_invoices": lambda args, cred: billing.list(args, token=cred)})
+result = guarded_tool_call(tool, args, policy, execute, approve=ask_human)
+```
+
+La credencial entra al handler como parámetro: no aparece en args, prompt ni historial. Si un handler la devolviera por error, la capa 4 la retiene antes de que llegue al modelo. En producción, preferí identidad (IAM, token exchange con scope mínimo y vida corta) antes que secretos estáticos.
 
 Para operator instructions que llegan a mitad de una conversación (cambiar de modo, avisos de estado), usá mensajes `{"role": "system", ...}` en `messages` en vez de texto dentro del turno del usuario: el modelo les da autoridad de operador y no se confunden con contenido que podría haber escrito un atacante.
 
@@ -247,7 +286,9 @@ Antes de poner un agente en producción:
 - [ ] Timeout en todas las herramientas
 - [ ] Path sandboxing para herramientas de filesystem
 - [ ] Allowlist de tools y de dominios de salida (egress); lo no listado se niega
-- [ ] Aprobación humana para toda acción irreversible
+- [ ] Nivel de riesgo por tool: lecturas ejecutan, escrituras se auditan, sensibles piden confirmación, destructivas piden aprobación
+- [ ] Aprobación impuesta por la política (no por el modelo) y atada a los args exactos
+- [ ] Credenciales inyectadas por el harness; nunca en prompt, args ni archivos legibles por el agente
 - [ ] Contenido externo marcado como dato (no instrucciones)
 - [ ] Secretos y PII bloqueados en outputs, argumentos de tools y logs
 - [ ] Rate limiting
@@ -268,7 +309,7 @@ El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md]
 | [01 — Observabilidad con trazabilidad](./EXAMPLES.md#ejemplo-1--observabilidad-con-langfuse-trazabilidad-completa) | Cada span y tool call con duración, tokens y costo. Issue resuelto: $0.003 |
 | [02 — Compresión de historial](./EXAMPLES.md#ejemplo-2--control-de-costos-compresión-de-historial) | 41 mensajes / 14.000 tokens → 2 mensajes / 820 tokens (94% reducción) |
 | [03 — Sandboxing y prompt injection](./EXAMPLES.md#ejemplo-3--seguridad-sandboxing-y-prompt-injection-prevention) | Path traversal bloqueado; 3 de 6 inputs detectados como injection |
-| [04 — Guardrails en capas](./EXAMPLES.md#ejemplo-4--guardrails-en-capas-limitar-lo-que-una-injection-puede-lograr) | Un issue con injection intenta exfiltrar `.env`: 6 de 7 tool calls bloqueadas por política, no por detectar la frase |
+| [04 — Guardrails en capas](./EXAMPLES.md#ejemplo-4--guardrails-en-capas-limitar-lo-que-una-injection-puede-lograr) | Un issue con injection intenta exfiltrar `.env`: 6 de 8 tool calls bloqueadas por política, no por detectar la frase; aprobación pendiente y reanudada; credenciales fuera del contexto |
 
 ---
 
