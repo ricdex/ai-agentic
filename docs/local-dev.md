@@ -44,6 +44,7 @@ Algunos ejemplos separan la lógica pura (patrones de agente, context engineerin
 | `module-03-dev-workflows/examples/context_manager.py` | `module-03-dev-workflows/tests/` |
 | `module-05-production/examples/guardrails.py` | `module-05-production/tests/` |
 | `module-06-rag-memory/examples/05_advanced_retrieval.py`, `06_agentic_rag.py` | `module-06-rag-memory/tests/` |
+| `module-08-mcp/examples/03_operation_catalog.py` | `module-08-mcp/tests/` |
 
 Desde la raíz del repo:
 

@@ -302,3 +302,80 @@ Con MCP:
 ---
 
 Ver el [README principal](./README.md) para la arquitectura MCP completa y cuándo construir vs usar un servidor existente.
+
+---
+
+## Ejemplo 4 — Catálogo de operaciones con descubrimiento progresivo
+
+Código: [`examples/03_operation_catalog.py`](./examples/03_operation_catalog.py) · Tests: [`tests/test_operation_catalog.py`](./tests/test_operation_catalog.py)
+
+El modelo no recibe las 207 tools del catálogo: recibe 4 meta-tools (`list_capabilities`, `search_operations`, `load_operation`, `execute_operation`) y descubre lo que necesita. El catálogo es Python puro (sin red); solo `run_agent` llama a Claude, con el cliente inyectado.
+
+```bash
+python examples/03_operation_catalog.py     # la primera parte corre sin API key
+pytest module-08-mcp/tests                  # desde la raíz del repo
+```
+
+**Las tres formas de una operación:**
+
+```python
+# Tool: acción atómica
+Tool("billing.list_invoices", "billing", "Lista facturas de un cliente",
+     _obj({"customer_id": {"type": "string"}}, ["customer_id"]), handler)
+
+# Composite: la composición está en código → 1 llamada, determinista
+Tool("aws.monthly_cloud_cost_by_team", "aws",
+     "Composite: costo cloud mensual total agregado por equipo, formato estándar",
+     _obj(month, ["month"]), _cost_by_team, composite=True)
+
+# Skill: la composición está en instrucciones; referencia tools por id (no copia schemas)
+Skill("skill.overdue_invoices_report", "billing",
+      "Reporte de clientes activos con facturas vencidas",
+      "1. crm.search_customers con status=active. 2. Para cada cliente, ...",
+      ("crm.search_customers", "billing.list_invoices"))
+```
+
+**Output (sin API key):**
+
+```
+=== Costo de contexto por request ===
+  Todas las tools (207): ~13605 tokens
+  4 meta-tools:          ~349 tokens
+
+=== Búsqueda sin LLM ===
+  'costo cloud mensual por equipo' → ['aws.monthly_cloud_cost_by_team', 'aws.get_cost_and_usage', 'crm.search_customers']
+  'crear tarea de seguimiento' → ['jira.create_issue', 'linear.create_issue', 'aws.admin_op_0']
+
+(Sin ANTHROPIC_API_KEY: se omite la parte con Claude)
+```
+
+**Output con Claude (ilustrativo; el camino exacto varía entre corridas):**
+
+```
+=== Tarea: ¿Cuánto gastamos en cloud este mes (2026-11) por equipo?
+  → search_operations({"query": "costo cloud mensual por equipo"})
+  → load_operation({"id": "aws.monthly_cloud_cost_by_team"})
+  → execute_operation({"id": "aws.monthly_cloud_cost_by_team", "args": {"month": "2026-11"}})
+En noviembre 2026: platform USD 1068.00, payments USD 532.50.
+
+=== Tarea: Armá el reporte de clientes activos con facturas vencidas.
+  → search_operations({"query": "reporte clientes activos facturas vencidas"})
+  → load_operation({"id": "skill.overdue_invoices_report"})
+  → execute_operation({"id": "crm.search_customers", "args": {"status": "active"}})
+  → execute_operation({"id": "billing.list_invoices", "args": {"customer_id": "c1"}})
+  → execute_operation({"id": "billing.list_invoices", "args": {"customer_id": "c2"}})
+| cliente | facturas vencidas |
+|---|---|
+| Acme | i1 |
+
+=== Tarea: Creá una tarea de seguimiento: revisar costos de RDS.
+  → search_operations({"query": "crear tarea de seguimiento"})
+Encontré dos sistemas de tareas conectados: Jira (plataforma) y Linear (producto). ¿En cuál la creo?
+```
+
+**Qué observar:**
+- El costo de contexto deja de crecer con el catálogo: las 4 meta-tools cuestan lo mismo con 20 tools o con 2.000.
+- Para la primera tarea, la búsqueda prioriza la **composite** sobre la tool cruda: el agente hace 1 llamada en vez de agregar filas a mano.
+- Al cargar la skill, el harness **resuelve los schemas** de `crm.search_customers` y `billing.list_invoices` y habilita su ejecución; la skill no se ejecuta como tal.
+- En la tercera tarea, la ambigüedad Jira/Linear aparece en los resultados de búsqueda y el agente pregunta en vez de adivinar.
+- `execute_operation` sobre algo no cargado, con argumentos inválidos o con un handler que falla devuelve `is_error: true`: el agente replanifica, el loop no se rompe.
