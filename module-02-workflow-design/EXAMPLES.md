@@ -380,3 +380,43 @@ Recomendación: SQS si el stack está en AWS...
 **Qué muestra:**
 - En la primera ronda de reflection, el borrador del modelo barato no mencionaba timeouts. El juez (otro modelo, con rúbrica) lo marcó, y la revisión lo corrigió.
 - El orquestador solo recibe tres resúmenes, no la exploración de cada subagente. Si uno falla, aparece como `[FALLÓ]` en vez de romper el resto.
+
+---
+
+## Ejemplo 4 — Code execution: el agente escribe el programa
+
+**Archivo:** `examples/code_execution.py` · **Tests:** `tests/test_code_execution.py`
+
+Tarea: *"¿Qué clientes activos tienen facturas vencidas y 2 o más tickets abiertos? Dame cuántos son, por segmento, y el top 5 por monto vencido."* Sobre 500 clientes falsos (deterministas), el programa hace 564 llamadas a tools dentro del sandbox. Sin API key corre el programa de referencia; con `ANTHROPIC_API_KEY`, Claude escribe el suyo con la tool `run_code`.
+
+```bash
+python examples/code_execution.py
+```
+
+**Output (sin API key):**
+
+```
+=== Code execution: el programa corre en el sandbox ===
+  ok=True  llamadas a tools=564  duración=0.03s
+  stdout: revisados 399 clientes activos
+  al modelo vuelve: {"ok": true, "tool_calls": 564, "result": {"at_risk": 57, "by_segment": {"mid": 17, "smb": 19, "enterprise": 21}, "top5": [{"customer": "Cliente 374", "segment"...
+
+=== Costo estimado de la misma tarea ===
+  loop clásico:      565 round trips · ~  17,239,965 tokens de input
+  code execution:      2 round trips · ~       3,337 tokens de input
+
+=== Límites del sandbox ===
+  tool fuera de la allowlist   → ToolError: tool no permitida: payments.refund
+  bucle infinito               → timeout: superó 2s
+  leer el token del harness    → None
+  error en el código           → ZeroDivisionError: division by zero
+
+(Sin ANTHROPIC_API_KEY: se omite la parte con Claude)
+```
+
+**Qué muestra:**
+- **Solo el agregado vuelve al modelo:** 564 resultados intermedios se quedan en el sandbox; el modelo recibe un JSON de unas pocas líneas.
+- **El costo del loop clásico es cuadrático:** cada uno de los 565 turnos reenvía todo el historial. La estimación es sin caché; con prompt caching baja el costo, pero no los round trips.
+- **Las tools corren en el harness, no en el sandbox:** el código llama a proxies (`tools.crm.search_customers(...)`) que piden la ejecución por un canal JSON. Por eso `BILLING_API_TOKEN` existe en el proceso del harness y el código del sandbox ve `None`.
+- **Límites:** una tool fuera de la allowlist lanza `ToolError` (el código la puede capturar), un bucle infinito se corta por timeout y un error de código vuelve como mensaje de una línea para que el modelo corrija y reintente.
+- Un subproceso no es una frontera de seguridad: es el adaptador más simple para aprender el patrón. Ver la sección 2.10 para las opciones de producción.

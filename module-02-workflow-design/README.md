@@ -11,6 +11,7 @@
 3. Añadí un gate humano para una acción irreversible.
 4. Recién después ejecutá `multi_agent.py`; usá múltiples agentes solo si un especialista reduce riesgo o tiempo de forma medible.
 5. Con `agent_patterns.py`, compará plan-and-execute, reflection y subagentes sobre la misma tarea. Elegí el patrón por la falla que querés evitar, no por moda.
+6. Si una tarea requiere decenas o cientos de llamadas a tools (loops, filtros, agregaciones), ejecutá `code_execution.py` y compará round trips y tokens contra el loop clásico (sección 2.10).
 
 **Complejidad a evitar:** un grafo grande o multi-agente sin criterio de evaluación, límite de reintentos y dueño de la decisión final.
 
@@ -246,6 +247,57 @@ Reglas si lo usás: correr en una VM o contenedor aislado, sin credenciales real
 
 ---
 
+## 2.10 Code execution: cuando el agente escribe el programa
+
+El loop clásico alterna modelo → tool → modelo → tool. Para un puñado de pasos está bien. Pero pensá en "revisá los 400 clientes activos, sus facturas y sus tickets": que el modelo orqueste cada llamada individual es **lento** (un round trip por llamada), **caro** (cada turno reenvía todo el historial, así que el costo crece de forma cuadrática) y **frágil** (cientos de oportunidades de perder la cuenta).
+
+Una vez que el agente entiende la tarea y las operaciones disponibles, puede **escribir un programa**:
+
+```python
+customers = tools.crm.search_customers(status="active")
+at_risk = []
+for c in customers:
+    overdue = [i for i in tools.billing.list_invoices(customer_id=c["id"]) if i["status"] == "overdue"]
+    if overdue and tools.support.open_tickets(customer_id=c["id"]) >= 2:
+        at_risk.append({"customer": c["name"], "overdue_usd": sum(i["usd"] for i in overdue)})
+result = {"at_risk": len(at_risk), "top5": sorted(at_risk, key=lambda r: -r["overdue_usd"])[:5]}
+```
+
+El modelo genera la lógica; el sandbox la ejecuta con llamadas programáticas a tools; el runtime agrega y transforma; **solo el resultado vuelve al modelo**. El LLM razona sobre el workflow; el runtime se encarga de la mecánica repetitiva.
+
+| | Loop clásico | Code execution |
+|---|---|---|
+| Round trips (tarea del ejemplo) | 565 | 2 |
+| Tokens de input (estimado, sin caché) | ~17 millones | ~3.300 |
+| Qué ve el modelo | Cada resultado intermedio | Solo el agregado final |
+| Cuándo conviene | Pocos pasos, cada uno requiere juicio | Muchos pasos mecánicos: loops, filtros, joins, agregaciones |
+
+Con prompt caching el costo del loop clásico baja mucho, pero los round trips (latencia) no.
+
+### La escalera de capacidades
+
+Esta sección completa la de 2.9. Cada escalón agrega poder y riesgo:
+
+```
+API estructurada / MCP   → preferido: determinista, auditable
+Code execution           → composición y transformación de muchas llamadas
+Browser / computer use   → fallback: sistemas sin API o workflows que SON de UI
+```
+
+### El sandbox pasa a ser parte del agente
+
+Cuando el code execution se vuelve central, el sandbox deja de ser una calculadora pegada al costado: es **la computadora de trabajo del agente** (filesystem, shell, runtime, checkouts de Git, archivos descargados, artefactos generados, proxies de tools). Por eso los agentes serios le dan a cada agente su propia máquina efímera. Reglas mínimas:
+
+- **Las tools no corren adentro.** El código llama a *proxies*; la ejecución real ocurre en el harness, donde viven la política y las credenciales ([Módulo 5, 5.5](../module-05-production/README.md#55-seguridad-en-agentes)). El sandbox nunca ve un token.
+- **Entorno vacío y efímero:** sin variables de entorno del host, directorio temporal, destruido al terminar.
+- **Límites duros:** timeout de pared, CPU, cantidad de llamadas a tools y tamaño del resultado que vuelve al modelo.
+- **Sin red** salvo una allowlist explícita (el egress es la vía de exfiltración).
+- **Allowlist de tools:** el código solo puede llamar lo que el harness expone; lo demás lanza `ToolError`.
+
+⚠ El ejemplo usa un subproceso para que corra en cualquier máquina: **un subproceso no es una frontera de seguridad**. En producción usá un contenedor o microVM sin red (gVisor, Firecracker), o la versión gestionada: la API de Claude tiene una tool de code execution con *programmatic tool calling* (tus tools marcadas con `allowed_callers` se llaman desde el código que corre en el sandbox de Anthropic), y Managed Agents le da a cada sesión su propio contenedor. La interfaz `Sandbox.run(code) → SandboxResult` del ejemplo no cambia: cambia el adaptador.
+
+---
+
 ## Ejemplos con output
 
 El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md](./EXAMPLES.md):
@@ -255,6 +307,7 @@ El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md]
 | [01 — Feedback loop](./EXAMPLES.md#ejemplo-1--feedback-loop-agente-que-itera-hasta-que-los-tests-pasan) | Agente escribe código, corre tests, itera hasta verde — 3 iteraciones para Stack |
 | [02 — Multi-agente orquestador](./EXAMPLES.md#ejemplo-2--multi-agente-orquestador--ejecutores-especializados) | Planificador (Haiku) + Developer (Sonnet) coordinados por un orquestador |
 | [03 — Patrones de agente](./EXAMPLES.md#ejemplo-3--patrones-de-agente-plan-and-execute-reflection-subagentes) | Plan-and-execute con replan, reflection que pasa en la 2ª ronda, 3 subagentes en paralelo |
+| [04 — Code execution](./EXAMPLES.md#ejemplo-4--code-execution-el-agente-escribe-el-programa) | 564 llamadas a tools en un programa: 2 round trips en vez de 565; sandbox con allowlist, timeout y sin secretos |
 
 ---
 

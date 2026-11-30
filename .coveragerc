@@ -3,6 +3,7 @@
 [run]
 include =
     module-02-workflow-design/examples/agent_patterns.py
+    module-02-workflow-design/examples/code_execution.py
     module-03-dev-workflows/examples/context_manager.py
     module-05-production/examples/guardrails.py
     module-06-rag-memory/examples/05_advanced_retrieval.py
