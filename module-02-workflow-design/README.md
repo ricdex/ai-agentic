@@ -81,6 +81,50 @@ Los loops bien diseñados tienen:
 
 **Regla:** si el error de un agente es recuperable y sin efecto secundario irreversible, dejalo iterar solo. Si no, involucra al humano.
 
+### El humano es parte del protocolo, no de la UI
+
+Imaginá al agente preparando un deploy: `payments-api`, versión `4.7.2`, tres pods a reemplazar. La versión débil es que el modelo escriba *"¿Querés que continúe?"* en el chat y esperar que parsee bien la respuesta. La versión correcta es que **el harness emita una acción pendiente estructurada**: la superficie la renderiza como botones Aprobar / Rechazar y la decisión **reanuda la ejecución pausada**.
+
+```
+modelo pide execute(deploy, {service, version})
+   │
+   ▼
+política: DESTRUCTIVE → el harness PAUSA (el modelo no recibe nada todavía)
+   │
+   ├─▶ superficie: {"type": "pending_action", "tool": "deploy", "args": {...}, "fingerprint": "..."}
+   │        Slack → botones · Teams → card · voz → "decí sí para confirmar"
+   │
+   ◀── decisión humana (approved, fingerprint)
+   │
+   ▼
+resume_pending → ejecuta exactamente esos args → tool_result al modelo
+```
+
+Hay **dos mecanismos que se ven parecidos en pantalla pero viven en capas distintas**:
+
+| | `ask_human(question, options?)` | Aprobación por política |
+|---|---|---|
+| **Quién la dispara** | El modelo, cuando le **falta información** | El harness, cuando la operación es **riesgosa** |
+| **Ejemplos** | "¿Qué mes reporto?", "¿Jira o Linear?", "¿*payments* es staging o producción?" | Reembolso de USD 18.000, merge a `main`, borrar datos |
+| **Si el modelo no la pide** | El agente adivina (mal diseño de prompt, se corrige con evals) | **Igual ocurre**: no depende de lo que el modelo decida |
+| **Dónde se implementa** | Una tool más que ve el modelo | La política de acciones ([Módulo 5, 5.5](../module-05-production/README.md#55-seguridad-en-agentes)): `guarded_tool_call` → `PendingAction` → `resume_pending` |
+
+```python
+# Lo que el modelo SÍ ve: una forma de pedir aclaración
+ASK_HUMAN = {
+    "name": "ask_human",
+    "description": "Pedile al usuario un dato que falta para continuar. "
+                   "No la uses para pedir permiso: las aprobaciones las gestiona el sistema.",
+    "input_schema": {"type": "object",
+                     "properties": {"question": {"type": "string"},
+                                    "options": {"type": "array", "items": {"type": "string"}}},
+                     "required": ["question"]},
+}
+# Lo que el modelo NO ve: no hay tool "request_approval". La aprobación la impone la política.
+```
+
+En un chat corto y síncrono, ambas son solo una respuesta más. En una **tarea larga en background** son esenciales: la tarea se pausa con su estado intacto, la pregunta llega a la superficie correcta y la respuesta reanuda el trabajo exactamente donde quedó (estado durable: [Módulo 12](../module-12-background-agents/README.md)).
+
 ---
 
 ## 2.4 Coordinación multi-agente

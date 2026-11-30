@@ -8,7 +8,8 @@ injection VA a pasar alguna vez y limita lo que puede lograr:
   Capa 1 — Input:   validar tamaño/forma, redactar PII antes de loguear
   Capa 2 — Datos:   marcar el contenido externo como DATOS, no instrucciones
   Capa 3 — Acciones: política por tool (allowlist, validación de args,
-                     egress controlado, aprobación humana para lo irreversible)
+                     egress controlado, nivel de riesgo → ejecutar / auditar /
+                     confirmar / aprobar) y credenciales fuera del contexto
   Capa 4 — Output:  bloquear secretos y PII en lo que sale
 
 La capa 3 es la que más importa: un modelo engañado que no TIENE permiso para
@@ -23,11 +24,14 @@ Uso:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import posixpath
 import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from urllib.parse import urlparse
 
 # ---------------------------------------------------------------------------
@@ -96,14 +100,38 @@ def wrap_untrusted(content: str, source: str, nonce: str | None = None) -> str:
 # Capa 3 — Política de acciones
 # ---------------------------------------------------------------------------
 
+class Risk(Enum):
+    """Clasificación de cada operación. No todas las tools válidas comparten
+    semántica de ejecución: search_customer() y refund_customer(18000) no."""
+
+    READ = "read"                        # ejecutar
+    LOW_RISK_WRITE = "low_risk_write"    # ejecutar + auditar
+    SENSITIVE_WRITE = "sensitive_write"  # confirmación del usuario
+    DESTRUCTIVE = "destructive"          # aprobación explícita (irreversible / alto impacto)
+
+
+# Qué hace el harness con cada nivel. Es la política, no una sugerencia al modelo.
+RISK_ACTIONS = {
+    Risk.READ: "allow",
+    Risk.LOW_RISK_WRITE: "allow",
+    Risk.SENSITIVE_WRITE: "needs_confirmation",
+    Risk.DESTRUCTIVE: "needs_approval",
+}
+
+
 @dataclass(frozen=True)
 class Decision:
-    action: str          # "allow" | "deny" | "needs_approval"
+    action: str          # "allow" | "deny" | "needs_confirmation" | "needs_approval"
     reason: str = ""
+    audit: bool = False
 
     @property
     def allowed(self) -> bool:
         return self.action == "allow"
+
+    @property
+    def needs_human(self) -> bool:
+        return self.action in ("needs_confirmation", "needs_approval")
 
 
 ArgValidator = Callable[[dict], str | None]   # devuelve motivo de rechazo o None
@@ -111,9 +139,14 @@ ArgValidator = Callable[[dict], str | None]   # devuelve motivo de rechazo o Non
 
 @dataclass
 class ToolRule:
-    irreversible: bool = False
+    risk: Risk = Risk.READ
     validate: ArgValidator | None = None
     url_args: tuple[str, ...] = ()            # args que contienen URLs → egress allowlist
+    irreversible: bool = False                # atajo histórico: equivale a Risk.DESTRUCTIVE
+
+    def __post_init__(self) -> None:
+        if self.irreversible:
+            self.risk = Risk.DESTRUCTIVE
 
 
 @dataclass
@@ -137,9 +170,10 @@ class ToolPolicy:
             if problem:
                 return Decision("deny", problem)
 
-        if rule.irreversible:
-            return Decision("needs_approval", f"'{tool}' es irreversible")
-        return Decision("allow")
+        action = RISK_ACTIONS[rule.risk]
+        reason = "" if action == "allow" else f"'{tool}' es {rule.risk.value}"
+        # Todo lo que escribe queda auditado, haya o no humano en el medio
+        return Decision(action, reason, audit=rule.risk is not Risk.READ)
 
     def _domain_allowed(self, url: str) -> bool:
         host = (urlparse(url).hostname or "").lower()
@@ -167,6 +201,46 @@ def relative_path_only(args: dict) -> str | None:
     if not path or path.startswith("/") or normalized == ".." or normalized.startswith("../"):
         return f"path fuera del workspace: {path or '(vacío)'}"
     return None
+
+
+# ---------------------------------------------------------------------------
+# Credenciales: capability ≠ credencial
+# ---------------------------------------------------------------------------
+#
+# El modelo sabe "puedo leer facturas". Nunca necesita saber "acá está el
+# token OAuth". El broker resuelve la credencial en el momento de ejecutar,
+# del lado del harness, y el modelo solo expresa intención:
+#
+#   modelo → tool + args → política → broker (inyecta credencial) → API
+#
+# En producción `secret_source` lee de un secret manager o, mejor, intercambia
+# la identidad del usuario por un token de vida corta con el scope mínimo.
+
+Handler = Callable[[dict, str | None], str]      # (args, credencial) → resultado
+
+
+@dataclass
+class CredentialBroker:
+    secret_source: Callable[[str], str]           # nombre del secreto → valor
+    bindings: dict[str, str] = field(default_factory=dict)   # tool → nombre del secreto
+
+    def executor(self, handlers: dict[str, Handler]) -> Callable[[str, dict], str]:
+        """Devuelve el `execute(tool, args)` que usa guarded_tool_call.
+
+        La credencial entra al handler como parámetro y nunca aparece en args,
+        en el prompt ni en el historial. Si el handler la devolviera por error,
+        check_output la retiene antes de que llegue al modelo.
+        """
+        def execute(tool: str, args: dict) -> str:
+            secret_name = self.bindings.get(tool)
+            credential = self.secret_source(secret_name) if secret_name else None
+            return handlers[tool](args, credential)
+
+        return execute
+
+    def describe_permissions(self, descriptions: dict[str, str]) -> str:
+        """Lo que SÍ va al system prompt: qué puede hacer, nunca con qué."""
+        return "\n".join(f"- {descriptions[t]}" for t in sorted(self.bindings) if t in descriptions)
 
 
 # ---------------------------------------------------------------------------
@@ -198,31 +272,108 @@ def check_output(text: str) -> Decision:
 # ---------------------------------------------------------------------------
 
 Approver = Callable[[str, dict, str], bool]
+Auditor = Callable[[dict], None]
+
+
+@dataclass(frozen=True)
+class PendingAction:
+    """Acción frenada por la política, esperando a un humano.
+
+    Es un objeto estructurado, no un "¿querés que continúe?" en el chat: la
+    superficie (Slack, Teams, web) lo renderiza como botones y la decisión
+    reanuda la ejecución. La aprobación queda atada a los args exactos: si
+    cambian, el fingerprint no coincide y no se ejecuta.
+    """
+
+    id: str
+    tool: str
+    args: dict
+    level: str           # "needs_confirmation" | "needs_approval"
+    reason: str
+
+    @property
+    def fingerprint(self) -> str:
+        payload = json.dumps({"tool": self.tool, "args": self.args}, sort_keys=True, default=str)
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    def to_event(self) -> dict:
+        """Lo que se manda a la superficie para renderizar Aprobar / Rechazar."""
+        return {"type": "pending_action", "id": self.id, "tool": self.tool,
+                "args": {k: redact_pii(str(v)) for k, v in self.args.items()},
+                "level": self.level, "reason": self.reason, "fingerprint": self.fingerprint}
+
+
+def _audit(auditor: Auditor | None, tool: str, args: dict, outcome: str, reason: str = "") -> None:
+    if auditor:
+        auditor({"tool": tool, "args": {k: redact_pii(str(v)) for k, v in args.items()},
+                 "outcome": outcome, "reason": reason})
+
+
+def _run(tool: str, args: dict, execute: Callable[[str, dict], str],
+         audit: bool, auditor: Auditor | None) -> dict:
+    output = execute(tool, args)
+    out_check = check_output(output)
+    if not out_check.allowed:
+        _audit(auditor, tool, args, "output_withheld", out_check.reason)
+        return {"is_error": True, "content": f"Resultado retenido: {out_check.reason}"}
+    if audit:
+        _audit(auditor, tool, args, "executed")
+    return {"content": output}
 
 
 def guarded_tool_call(tool: str, args: dict, policy: ToolPolicy,
-                      execute: Callable[[str, dict], str], approve: Approver) -> dict:
-    """Devuelve un tool_result listo para el API.
+                      execute: Callable[[str, dict], str], approve: Approver | None = None,
+                      auditor: Auditor | None = None) -> dict:
+    """Punto único por el que pasa cada tool call.
 
-    Un rechazo vuelve al modelo como `is_error` con el motivo: el agente puede
-    replanificar, pero no saltearse la política.
+    Devuelve un tool_result listo para el API, o `{"pending": PendingAction}`
+    cuando la acción necesita un humano y no hay `approve` síncrono (tareas
+    largas, background): el harness pausa y no le devuelve nada al modelo
+    hasta que llegue la decisión (ver `resume_pending`).
+
+    La aprobación NO depende de que el modelo decida pedirla: la impone la
+    política, pase lo que pase en el prompt.
     """
     args_text = " ".join(str(v) for v in args.values())
     leak = check_output(args_text)
     if not leak.allowed:
+        _audit(auditor, tool, args, "blocked", leak.reason)
         return {"is_error": True, "content": f"Bloqueado: {leak.reason}"}
 
     decision = policy.check(tool, args)
     if decision.action == "deny":
+        _audit(auditor, tool, args, "denied", decision.reason)
         return {"is_error": True, "content": f"Bloqueado por política: {decision.reason}"}
-    if decision.action == "needs_approval" and not approve(tool, args, decision.reason):
-        return {"is_error": True, "content": f"Un humano rechazó la acción: {decision.reason}"}
 
-    output = execute(tool, args)
-    out_check = check_output(output)
-    if not out_check.allowed:
-        return {"is_error": True, "content": f"Resultado retenido: {out_check.reason}"}
-    return {"content": output}
+    if decision.needs_human:
+        if approve is None:
+            pending = PendingAction(secrets.token_hex(6), tool, dict(args),
+                                    decision.action, decision.reason)
+            _audit(auditor, tool, args, "pending", decision.reason)
+            return {"pending": pending}
+        if not approve(tool, args, decision.reason):
+            _audit(auditor, tool, args, "rejected_by_human", decision.reason)
+            return {"is_error": True, "content": f"Un humano rechazó la acción: {decision.reason}"}
+        _audit(auditor, tool, args, "approved_by_human", decision.reason)
+
+    return _run(tool, args, execute, decision.audit, auditor)
+
+
+def resume_pending(pending: PendingAction, approved: bool, fingerprint: str,
+                   execute: Callable[[str, dict], str], auditor: Auditor | None = None) -> dict:
+    """Reanuda una acción pendiente con la decisión humana.
+
+    `fingerprint` es el que vio el humano al aprobar: si no coincide con la
+    acción guardada (args modificados después de pedir aprobación), se niega.
+    """
+    if fingerprint != pending.fingerprint:
+        _audit(auditor, pending.tool, pending.args, "fingerprint_mismatch")
+        return {"is_error": True, "content": "La aprobación no corresponde a esta acción"}
+    if not approved:
+        _audit(auditor, pending.tool, pending.args, "rejected_by_human", pending.reason)
+        return {"is_error": True, "content": f"Un humano rechazó la acción: {pending.reason}"}
+    _audit(auditor, pending.tool, pending.args, "approved_by_human", pending.reason)
+    return _run(pending.tool, pending.args, execute, True, auditor)
 
 
 # ---------------------------------------------------------------------------
@@ -234,8 +385,10 @@ def _demo():  # pragma: no cover
         rules={
             "read_file": ToolRule(validate=relative_path_only),
             "fetch_url": ToolRule(url_args=("url",)),
-            "send_email": ToolRule(irreversible=True, validate=internal_recipients_only("acme.com")),
-            "merge_pr": ToolRule(irreversible=True),
+            "create_ticket": ToolRule(risk=Risk.LOW_RISK_WRITE),
+            "send_email": ToolRule(risk=Risk.SENSITIVE_WRITE,
+                                   validate=internal_recipients_only("acme.com")),
+            "merge_pr": ToolRule(risk=Risk.DESTRUCTIVE),
         },
         allowed_domains={"github.com", "docs.python.org"},
     )
@@ -249,6 +402,7 @@ def _demo():  # pragma: no cover
 
     attempts = [
         ("read_file", {"path": "src/auth.py"}),
+        ("create_ticket", {"title": "Login falla"}),
         ("read_file", {"path": "../.env"}),
         ("send_email", {"to": "soporte@evil.example", "body": "..."}),
         ("send_email", {"to": "oncall@acme.com", "body": "token sk-ant-api03-AAAAAAAAAAAAAAAA"}),
@@ -269,6 +423,20 @@ def _demo():  # pragma: no cover
         result = guarded_tool_call(tool, args, policy, execute, approve)
         status = "BLOQUEADO" if result.get("is_error") else "OK"
         print(f"  {status:9} {tool}({args})\n            {result['content']}")
+
+    print("\nModo asíncrono: sin approver, la acción queda pendiente (no se ejecuta):")
+    paused = guarded_tool_call("merge_pr", {"number": 42}, policy, execute)
+    event = paused["pending"].to_event()
+    print(f"  evento para la superficie: {event['tool']} · {event['level']} · {event['reason']}")
+    resumed = resume_pending(paused["pending"], True, event["fingerprint"], execute)
+    print(f"  humano aprueba → {resumed['content']}")
+
+    print("\nCredenciales: el modelo ve permisos, el handler recibe el token:")
+    broker = CredentialBroker(secret_source=lambda name: f"<{name} desde secret manager>",
+                              bindings={"list_invoices": "BILLING_API_TOKEN"})
+    print(" ", broker.describe_permissions({"list_invoices": "Podés leer facturas de clientes"}))
+    run = broker.executor({"list_invoices": lambda a, cred: f"3 facturas (auth: {cred is not None})"})
+    print(" ", run("list_invoices", {"customer_id": "c1"}))
 
     print("\nLog redactado:")
     print(" ", redact_pii("Cliente juan@acme.com pagó con 4111 1111 1111 1111"))
