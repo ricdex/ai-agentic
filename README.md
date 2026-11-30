@@ -101,7 +101,7 @@ module-05-production/         ← Observabilidad, costos, seguridad y guardrails
 final-project/                ← Software Factory: Issue → Triage → Implement → Review → PR
 
 ── Avanzado ──────────────────────────────────────────────────────
-module-06-rag-memory/         ← RAG (hybrid, rerank, agentic), embeddings, memoria
+module-06-rag-memory/         ← RAG (hybrid, rerank, agentic), embeddings, arquitectura de memoria
 module-07-structured-outputs/ ← Schema enforcement, Pydantic, extracción
 module-08-mcp/                ← Model Context Protocol (estándar emergente)
 module-09-streaming/          ← Streaming, TTFT, SSE para frontend

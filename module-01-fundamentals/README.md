@@ -121,6 +121,8 @@ Este loop es la base de todos los agentes que vas a construir en este curso.
 - External: para conocimiento que sobrevive sesiones
 - Episodic: para aprender de errores pasados (avanzado)
 
+Cuando la memoria externa la comparten varios usuarios, equipos y proyectos, deja de ser "una tabla": necesita alcance, procedencia, consolidación y vencimiento. Ver [Módulo 6, sección 6.15](../module-06-rag-memory/README.md#615-de-rag-a-memoria-alcance-consolidación-y-ciclo-de-vida).
+
 ---
 
 ## 1.5 Tool use con Claude

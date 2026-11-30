@@ -13,6 +13,7 @@
 5. Cuando el volumen ya no entra en SQLite+numpy, migrá a `04_vector_store_pgvector.py` — mismo pipeline, pero corriendo la similitud como índice ANN en Postgres en vez de un loop en Python.
 6. Si tu set de evaluación muestra fallas de recuperación concretas, aplicá **la técnica que ataca esa falla** con `05_advanced_retrieval.py` (hybrid, rerank, HyDE, caché semántica). No las sumes todas por defecto.
 7. Pasá a `06_agentic_rag.py` solo si las preguntas son compuestas o ambiguas y una búsqueda única no alcanza.
+8. Si el agente tiene que **recordar entre sesiones** (preferencias, convenciones del equipo, decisiones de un proyecto), no guardes resúmenes: ejecutá `07_memory_architecture.py` y diseñá alcance, consolidación y ciclo de vida (sección 6.15).
 
 **Complejidad a evitar:** introducir una base vectorial o memoria persistente sin una pregunta repetible que la búsqueda normal no resuelva.
 
@@ -261,6 +262,75 @@ Mismas reglas que cualquier agente: límite duro de búsquedas, `tool_result` co
 
 ---
 
+## 6.15 De RAG a memoria: alcance, consolidación y ciclo de vida
+
+RAG responde "¿qué dice la documentación?". La **memoria** responde "¿qué sabemos de este usuario, este equipo y este proyecto?". El enfoque habitual (resumir la conversación, guardar el resumen e inyectarlo para siempre) funciona en sistemas chicos y no escala: el resumen crece, mezcla lo personal con lo del equipo, nunca olvida y nunca se corrige.
+
+> La conversación no es memoria. La memoria es el **residuo que vale la pena guardar**.
+> La similitud vectorial sola no es una arquitectura de memoria.
+
+### Tres piezas separadas
+
+| Pieza | Qué es | Dónde vive |
+|---|---|---|
+| **Contexto de trabajo** | Lo que está en la ventana ahora | El historial del turno ([Módulo 3, 3.7](../module-03-dev-workflows/README.md#37-context-engineering-el-contexto-es-un-recurso-finito)) |
+| **Memoria durable** | Hechos normalizados que pueden importar después | Un store (adaptador): Postgres, DynamoDB, vector index |
+| **Recuperación** | Cómo vuelven las piezas correctas en el momento correcto | Automática + `search_memory()` |
+
+### Recuperación híbrida
+
+```
+pedido del usuario
+   ↓
+recuperación automática ──► contexto inicial     (el harness, antes de llamar al modelo)
+   ↓
+el agente trabaja
+   ↓
+"me falta contexto"
+   ↓
+search_memory(query) ──► memoria adicional     (el modelo, a mitad de la tarea)
+```
+
+La recuperación automática no puede anticipar todo: el modelo necesita además una tool explícita para el momento en que descubre que le falta algo (por ejemplo, la convención de nombres para deploys a producción).
+
+### Consolidación: fuera del hot path
+
+Si el usuario dice *"dejamos de usar PlantUML para los diagramas, de ahora en más Mermaid"*, guardar el intercambio entero no sirve. Lo que querés es **un hecho normalizado** que reemplace al anterior:
+
+```
+turno ──encolar (O(1), sin LLM)──▶ cola ──worker──▶ extraer → filtrar por confianza
+                                                     → normalizar → deduplicar
+                                                     → reemplazar (mismo tema, otro valor)
+                                                     → guardar con alcance + procedencia
+```
+
+Nada de eso necesita correr dentro del turno: el loop principal no paga latencia por decidir la estructura futura de la memoria después de cada mensaje.
+
+Dos detalles que el ejemplo resuelve:
+- **`subject`**: el extractor asigna una clave estable al *tema* (`architecture_diagrams.tool`). Mismo tema con otro valor → el nuevo reemplaza al viejo (`superseded`), en vez de convivir y contradecirse.
+- **Dos umbrales de duplicado**: dentro del mismo tema, "PlantUML" y "Mermaid" son textos casi iguales pero hechos distintos; solo cuenta como duplicado algo casi idéntico.
+
+### Alcance: quién es dueño de cada recuerdo
+
+| Alcance | Contenido | Dueño | Vida |
+|---|---|---|---|
+| `user` | Preferencias, forma de trabajar | La persona | Hasta que se reemplace |
+| `workspace` | Convenciones del equipo, decisiones de arquitectura, ownership | El equipo | Hasta que se reemplace |
+| `project` | Objetivos actuales, hallazgos, preguntas abiertas | El proyecto | TTL (90 días en el ejemplo) |
+| `skill` | Procedimientos, episodios, quirks de integraciones | La skill | Hasta que se reemplace |
+
+La memoria empresarial se vuelve peligrosa en el momento en que todo es global. Dos reglas:
+- **El filtro de alcance va antes del ranking**: nunca se rankea lo que el contexto no puede ver. Bob no recupera las preferencias de Ana; otro workspace no ve las convenciones de este.
+- **Una preferencia de usuario nunca se vuelve política del equipo en silencio.** El extractor *propone* un alcance; el harness lo limita según quién habló. Escribir en `workspace` requiere rol; si no, el hecho queda en `user` con un pedido de promoción que un maintainer aprueba explícitamente (con procedencia: quién promovió qué y desde dónde).
+
+Cada recuerdo guarda **alcance, dueño, procedencia** (conversación, autor, fecha) y **ciclo de vida** (activo, reemplazado, vencido). Con eso podés responder "¿por qué el agente cree esto?" y borrar lo que corresponde cuando alguien lo pide.
+
+### Cuándo NO hacer esto
+
+Si tu agente no tiene contexto de usuario que sobreviva sesiones, no necesitás un sistema de memoria. Si solo necesita aprender de episodios pasados, el Ejemplo 3 alcanza. Esta arquitectura se justifica cuando hay **varios usuarios, un equipo y proyectos** compartiendo un mismo agente.
+
+---
+
 ## Ejemplos con output
 
 El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md](./EXAMPLES.md):
@@ -273,6 +343,7 @@ El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md]
 | [04 — Vector store en pgvector](./EXAMPLES.md#ejemplo-4--vector-store-real-en-producción-pgvector) | El mismo RAG del ejemplo 02 corriendo contra Postgres+pgvector con índice `ivfflat` |
 | [05 — Retrieval avanzado](./EXAMPLES.md#ejemplo-5--retrieval-avanzado-hybrid-rerank-hyde-caché-semántica) | `ERR_402` falla con dense y funciona con hybrid; rerank, HyDE y caché semántica con hits/misses |
 | [06 — Agentic RAG](./EXAMPLES.md#ejemplo-6--agentic-rag-el-modelo-decide-qué-buscar) | Pregunta compuesta → 2 búsquedas en paralelo; pregunta fuera de dominio → "no está en la documentación" |
+| [07 — Arquitectura de memoria](./EXAMPLES.md#ejemplo-7--arquitectura-de-memoria-alcance-consolidación-y-ciclo-de-vida) | PlantUML → Mermaid reemplaza en vez de duplicar; Bob no ve las preferencias de Ana; memoria de proyecto vence; promoción con rol |
 
 ---
 
