@@ -155,6 +155,8 @@ def safe_write_file(path: str, content: str) -> str:
     return write_file(path, content)
 ```
 
+Cuando el agente **ejecuta código** que él mismo escribió ([Módulo 2, sección 2.10](../module-02-workflow-design/README.md#210-code-execution-cuando-el-agente-escribe-el-programa)), el sandbox es su computadora de trabajo y la frontera de seguridad principal: contenedor o microVM efímero, sin red salvo allowlist, sin variables de entorno del host, con límites de tiempo y CPU, y con las tools expuestas como proxies que se ejecutan del lado del harness (donde viven la política y las credenciales). Un subproceso o un `exec()` en tu proceso **no** cuentan como sandbox.
+
 **2. Rate limiting por agente**
 ```python
 from functools import wraps
@@ -285,6 +287,7 @@ Antes de poner un agente en producción:
 - [ ] Límite de iteraciones en todos los loops
 - [ ] Timeout en todas las herramientas
 - [ ] Path sandboxing para herramientas de filesystem
+- [ ] Code execution en contenedor/microVM efímero, sin red ni secretos, con timeout y tools como proxies
 - [ ] Allowlist de tools y de dominios de salida (egress); lo no listado se niega
 - [ ] Nivel de riesgo por tool: lecturas ejecutan, escrituras se auditan, sensibles piden confirmación, destructivas piden aprobación
 - [ ] Aprobación impuesta por la política (no por el modelo) y atada a los args exactos
