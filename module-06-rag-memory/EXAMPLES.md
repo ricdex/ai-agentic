@@ -514,3 +514,66 @@ A: No está en la documentación. Solo encontré que los componentes se comunica
 - La pregunta compuesta se descompone en dos búsquedas que salen en paralelo, en el mismo turno.
 - Ante una pregunta fuera del corpus, el agente reformula una vez y después admite que no lo encontró, en vez de inventar.
 - `fuentes` incluye todo lo recuperado, no solo lo citado. Si querés auditar qué usó el modelo, parseá las citas `[id]` de la respuesta.
+
+---
+
+## Ejemplo 7 — Arquitectura de memoria: alcance, consolidación y ciclo de vida
+
+**Archivo:** `examples/07_memory_architecture.py` · **Tests:** `tests/test_memory_architecture.py`
+
+Tres personas del workspace `acme` hablan con el mismo agente: Lucía (maintainer), Ana (en el proyecto `payments-migration`) y Bob. Cada turno solo se encola; un worker consolida después. Sin API key usa un extractor determinista; con `ANTHROPIC_API_KEY` extrae los hechos con Claude (structured outputs, modelo configurable con `MEMORY_EXTRACT_MODEL`).
+
+```bash
+python examples/07_memory_architecture.py
+```
+
+**Output (sin API key; los ids cambian en cada corrida):**
+
+```
+=== Hot path: cada turno solo se encola ===
+  6 turnos en cola, 0 llamadas al LLM en el turno
+
+=== Worker de consolidación (asíncrono) ===
+  added               ['Los diagramas de arquitectura se hacen en PlantUML', 'Los diagramas de arquitectura se hacen en Mermaid, no en PlantUML', 'Los deploys a producción se nombran prod-<servicio>-<fecha>', 'El equipo indenta con tabs', 'Prefiero respuestas cortas, con código primero', 'La migración de pagos usa Stripe API version 2026-09']
+  superseded          ['Los diagramas de arquitectura se hacen en PlantUML']
+  duplicates          ['Los diagramas de arquitectura se hacen en Mermaid, no en PlantUML']
+  discarded           ['Hace calor hoy']
+  promotion_requests  ['mem_3f9c2a1b']
+
+=== Recuperación automática antes del turno ===
+  ana · 'dibujá el diagrama de arquitectura del servicio de pagos'
+    <memory>
+    - [workspace] Los diagramas de arquitectura se hacen en Mermaid, no en PlantUML (fuente: conv:7#t1)
+    </memory>
+  bob · 'dibujá el diagrama de arquitectura del servicio de pagos'
+    <memory>
+    - [workspace] Los diagramas de arquitectura se hacen en Mermaid, no en PlantUML (fuente: conv:7#t1)
+    </memory>
+  ana · 'estilo de las respuestas'
+    <memory>
+    - [user] Prefiero respuestas cortas, con código primero (fuente: conv:9#t1)
+    </memory>
+  bob · 'estilo de las respuestas'
+    (nada)
+
+=== search_memory a mitad de tarea ===
+  ana: [{"fact": "Los deploys a producción se nombran prod-<servicio>-<fecha>", "scope": "workspace", "source": "conv:7#t4", "recorded_at": "2026-11-30"}]
+
+=== Ciclo de vida ===
+  ana, hoy, 'stripe version': [{"fact": "La migración de pagos usa Stripe API version 2026-09", "scope": "project", "source": "conv:9#t3", "recorded_at": "2026-11-30"}]
+  ana, 120 días después, 'stripe version': []
+  bob intenta promover mem_3f9c2a1b: promover a workspace requiere rol 'maintainer'
+  lucia promueve → workspace: El equipo indenta con tabs
+  bob ahora ve: <memory>
+- [workspace] El equipo indenta con tabs (fuente: promoted:mem_3f9c2a1b by lucia (orig conv:9#t1))
+</memory>
+```
+
+**Qué muestra:**
+- **Hot path vacío:** los 6 turnos se encolan sin llamar al LLM; la consolidación corre después.
+- **Reemplazo, no acumulación:** "PlantUML" queda `superseded` cuando llega "Mermaid" (mismo `subject`), y la repetición posterior de Mermaid se detecta como duplicado.
+- **Ruido descartado:** "Hace calor hoy" tiene confianza baja y no se guarda.
+- **Alcance:** Ana ve su preferencia de respuestas cortas; Bob, con la misma consulta, no ve nada. Los dos ven la convención de diagramas del workspace.
+- **Promoción explícita:** Ana dijo "en el equipo usamos tabs", pero no tiene rol para escribir en el workspace: el hecho queda en su alcance `user` con un pedido de promoción. Bob no puede promoverlo; Lucía sí, y la procedencia registra quién y desde dónde.
+- **Ciclo de vida:** el hallazgo del proyecto (Stripe 2026-09) se recupera hoy y deja de aparecer a los 120 días (TTL de 90).
+- La búsqueda léxica es un fallback para correr sin dependencias. En producción pasá un `embedder` (Ejemplo 1) al `MemoryStore`; el resto no cambia.
