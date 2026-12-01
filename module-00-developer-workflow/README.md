@@ -105,6 +105,30 @@ Es el mismo "developer que vive en el repo" de más arriba, visto desde otro án
 
 **Por qué importa esta vista:** Instrucciones y Retroalimentación son, según la lección, los de mayor ROI — y son justo los que este módulo más desarrolla (`grill_before_code.py` y el ciclo TDD). Herramientas y Entorno quedan como huecos abiertos: si en tu proyecto el agente falla por acceso insuficiente a comandos, o por que el entorno no es reproducible entre sesiones, esos son los subsistemas a reforzar — no el modelo.
 
+### Hacia dónde va el curso: las 8 primitivas que ve el modelo
+
+Este módulo arma el harness para un developer en un repo. El resto del curso arma el harness de un agente en producción, y cuando todo está bien separado pasa algo interesante: la interfaz que ve el modelo se vuelve **chica**. Detrás puede haber cientos de skills, miles de tools en decenas de servidores MCP, millones de memorias y varios modelos; el modelo ve esto:
+
+| Primitiva | Qué hace | Dónde se construye |
+|---|---|---|
+| `search_memory(query)` | Recuperar memoria durable a mitad de tarea (la automática ya entró al inicio) | [M6 §6.15](../module-06-rag-memory/README.md) · `07_memory_architecture.py` |
+| `list_capabilities()` | Ver qué sistemas hay conectados | [M8 §8.7](../module-08-mcp/README.md) · `03_operation_catalog.py` |
+| `search_operations(query, capability?)` | Encontrar la unidad de trabajo entre tools, tools compuestas y skills | [M8 §8.7](../module-08-mcp/README.md) |
+| `load_operation(id)` | Traer al contexto solo el schema o las instrucciones necesarias | [M8 §8.7](../module-08-mcp/README.md) |
+| `execute_operation(id, args)` | Ejecutar, siempre a través de la política y del broker de credenciales | [M8 §8.7](../module-08-mcp/README.md) + [M5 §5.5](../module-05-production/README.md) |
+| `run_code(code)` | Escribir un programa en vez de orquestar llamada por llamada | [M2 §2.10](../module-02-workflow-design/README.md) · `code_execution.py` |
+| `delegate_task(task)` | Pasar una subtarea a otro agente con su propio contexto | [M2 §2.4](../module-02-workflow-design/README.md) (orquestador-ejecutor) |
+| `ask_human(question, options?)` | Pedir una aclaración; la tarea queda esperando y se retoma desde cualquier canal | [M2 §2.3](../module-02-workflow-design/README.md) · [M12 §12.12–12.13](../module-12-background-agents/README.md) |
+
+Lo que **no** está en la lista importa tanto como lo que está:
+
+- **La aprobación no es una primitiva.** El modelo no la llama: la impone la política del harness según el nivel de riesgo ([M5 §5.5](../module-05-production/README.md)).
+- **Las credenciales tampoco.** El modelo pide una capacidad; el harness inyecta la credencial ([M5 §5.5](../module-05-production/README.md)).
+- **Elegir modelo, rankear memorias o decidir qué operación cargar** son decisiones de selección del harness, no generación del modelo ([M4 §4.6](../module-04-runtime-adaptability/README.md)).
+- **El estado durable, los canales y la observabilidad** viven alrededor del loop ([M12 §12.12–12.13](../module-12-background-agents/README.md), [M5 §5.1](../module-05-production/README.md), [M10 §10.8](../module-10-evals/README.md)).
+
+El modelo razona; el harness decide qué ve, qué puede hacer, con qué identidad y bajo qué reglas. No todo agente necesita todo esto: con 5 tools y tareas cortas, darle las 5 tools directo puede ser el diseño correcto. La arquitectura sigue a las restricciones, no a las tendencias.
+
 ---
 
 ## Pasos en detalle
