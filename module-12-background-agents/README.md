@@ -10,6 +10,8 @@
 2. Empieza por el patrón queue-based: mensaje idempotente, timeout, retry limitado y dead-letter queue.
 3. Ejecutá el ejemplo de worker y prueba duplicados, fallos y reinicio antes de añadir más agentes.
 4. Añadí observabilidad, presupuesto y aprobación humana para acciones de impacto. Usa polling solo como última opción.
+5. Si una tarea puede esperar a un humano o a una API (minutos, horas), ejecutá `04_durable_tasks.py`: checkpoint por paso, claves de idempotencia y reanudación (sección 12.12).
+6. Si el agente tiene que vivir en más de un canal (Slack, Teams, voz, API), ejecutá `05_channel_adapters.py` antes de escribir el segundo bot (sección 12.13).
 
 **Complejidad a evitar:** workers 24/7 sin cola, métricas, límites de coste ni un owner responsable del resultado.
 
@@ -571,18 +573,84 @@ class WorkerMetrics:
 - [ ] **Logging estructurado**: cada evento tiene trace_id, costo, duración, resultado
 - [ ] **Alerta de queue depth**: notificación si la cola crece por más de X minutos
 - [ ] **Rollback plan**: cómo deshabilitar el worker en < 60 segundos si algo sale mal
+- [ ] **Estado durable**: checkpoint después de cada paso; matar el worker a mitad de una tarea no pierde ni duplica trabajo
+- [ ] **Idempotency key en cada efecto externo**: el checkpoint da at-least-once, la clave evita duplicados
+- [ ] **Superficie desacoplada**: el runtime solo ve eventos normalizados; agregar un canal no toca el agente
+
+---
+
+## 12.12 Estado durable: pausar, esperar y reanudar
+
+Cuando un agente trabaja minutos, horas o días, se rompe la suposición *"un request HTTP = una tarea"*. La tarea necesita **estado durable**: objetivo, plan, pasos completados, artefactos, acción pendiente, aprobaciones, fallas y checkpoints. Y moverse entre estados sin perder nada:
+
+```
+            ┌──────────── waiting_api ◀─── error transitorio (429, 5xx)
+            │   (backoff; lo reanuda un scheduler)
+            ▼
+running ────┼──▶ waiting_human ◀─── política exige aprobación · el agente pregunta (ask_human)
+   ▲        │        │
+   │        │        └── decisión / respuesta (desde cualquier superficie)
+   └────────┴────────────┘
+   │
+   ├──▶ completed
+   └──▶ failed (rechazo humano · reintentos agotados)
+```
+
+Eso se parece menos a un chatbot y más a un **workflow runtime**. No es casualidad: los agentes modernos son sistemas distribuidos con estado, con un LLM dentro del loop de control. Las background tasks y los pedidos de varios round trips de la especificación de MCP son el protocolo poniéndose al día con esta realidad.
+
+**Las tres reglas que el ejemplo hace explícitas:**
+
+1. **Checkpoint después de cada paso**, en un store durable con escritura atómica y control de concurrencia optimista (dos workers no pueden avanzar la misma tarea).
+2. **El checkpoint solo da *at-least-once*.** Si el proceso muere *después* del efecto y *antes* del checkpoint, el paso se reintenta. Para no hacer dos deploys, cada llamada externa lleva una **clave de idempotencia** (`task_id:paso`) que la API respeta.
+3. **Esperar no es ocupar un proceso.** `waiting_human` y `waiting_api` son estados guardados, no un `sleep`. La decisión humana llega como evento; el reintento lo dispara un scheduler (`tick`). El worker puede morir entre medio.
+
+La pausa por aprobación es la `PendingAction` del [Módulo 5](../module-05-production/README.md#55-seguridad-en-agentes) y la pregunta es el `ask_human` del [Módulo 2](../module-02-workflow-design/README.md#el-humano-es-parte-del-protocolo-no-de-la-ui): acá se vuelven estados persistentes.
+
+**En producción no lo escribas a mano:** Step Functions (con `waitForTaskToken` para la aprobación), Temporal, Durable Functions o el estado de sesión de Managed Agents ya resuelven persistencia, timers, reintentos y versionado. El ejemplo existe para que entiendas qué te dan; el [proyecto final](../final-project/specs/001-serverless-spec-first-factory.md) usa Step Functions.
+
+---
+
+## 12.13 El agente no pertenece a Slack: adaptadores de canal
+
+Muchos agentes nacen como un bot de Slack. Después alguien pregunta *"¿lo podemos poner en Teams?"* y hay que reescribir medio código: la señal más clara de que la **superficie** y el **runtime** quedaron acoplados.
+
+La arquitectura correcta trata cada canal como un **adaptador sobre un único runtime**:
+
+```
+Slack · Teams · WhatsApp · voz · API
+        │  inbound adapters (validan, resuelven identidad)
+        ▼
+NormalizedEvent {actor, workspace, conversation, message, attachments, surface, permissions}
+        │
+        ▼
+runtime único: misma identidad, memoria, permisos, sandbox y reglas de aprobación
+        │  outbox
+        ▼
+outbound renderers: Slack blocks · Teams adaptive card · botones de WhatsApp · "decí sí" · JSON
+```
+
+- El harness **solo opera sobre el evento normalizado**. Ningún `if surface == "slack"` en el agente.
+- **La identidad es interna**, no la del canal: el user id de Slack, el `aadObjectId` de Teams y el número de teléfono se resuelven a la misma persona con los mismos permisos (SSO/SCIM). Un usuario sin vínculo se rechaza en el adaptador.
+- **La misma acción pendiente se renderiza distinto**: botones en Slack, card en Teams, botones de respuesta en WhatsApp (máximo 3: si hay más opciones, cae a texto), y "decí sí para confirmar" en voz, donde el adaptador interpreta el sí/no contra lo pendiente en esa llamada.
+- **La decisión puede llegar por otro canal**: una tarea que empezó en Slack se aprueba por teléfono. Lo que se verifica es la identidad, el permiso (`approve:deploy`) y el fingerprint, no la superficie.
+
+El activo valioso nunca fue el bot de Slack: es la **identidad persistente del agente y el harness detrás**. El agente se mueve entre superficies sin mover su cerebro.
+
+**Cuándo NO hacer esto:** si el agente vive y va a vivir en un solo canal, un adaptador basta; no construyas cinco por las dudas. Lo que sí conviene desde el día uno es que el runtime reciba un evento normalizado: es lo que hace barato el segundo canal.
 
 ---
 
 ## Ejemplos con output
 
-Los tres ejemplos con código completo y el output real que producen están en [EXAMPLES.md](./EXAMPLES.md):
+Los ejemplos con código completo y el output real que producen están en [EXAMPLES.md](./EXAMPLES.md):
 
 | Ejemplo | Qué demuestra |
 |---|---|
 | [01 — Queue Worker básico](./EXAMPLES.md#ejemplo-1--queue-worker-básico) | Idempotencia, prompt caching, loop de consumo |
 | [02 — PR Review Worker completo](./EXAMPLES.md#ejemplo-2--pr-review-worker-completo) | Métricas, selección de modelo por complejidad, graceful shutdown |
 | [03 — Multi-agent router](./EXAMPLES.md#ejemplo-3--multi-agent-router) | Despacho de eventos a agentes especializados, JSON estructurado |
+| [04 — Estado durable](./EXAMPLES.md#ejemplo-4--estado-durable-pausar-esperar-y-reanudar) | Crash a mitad de un paso, pregunta, aprobación y 503 con backoff: la tarea termina sin duplicar efectos |
+| [05 — Adaptadores de canal](./EXAMPLES.md#ejemplo-5--adaptadores-de-canal-el-agente-no-pertenece-a-slack) | Tarea iniciada en Slack, la misma aprobación renderizada en 4 superficies y aprobada por voz |
 
 ---
 

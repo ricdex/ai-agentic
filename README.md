@@ -107,7 +107,7 @@ module-08-mcp/                ← Model Context Protocol + descubrimiento progre
 module-09-streaming/          ← Streaming, TTFT, SSE para frontend
 module-10-evals/              ← Eval suites, LLM-as-Judge, regresiones en CI
 module-11-deployment/         ← Lambda, containers, IaC, secrets, health checks
-module-12-background-agents/  ← Workers persistentes, queues, agentes 24/7
+module-12-background-agents/  ← Workers, queues, estado durable, adaptadores de canal
 module-13-multimodal/         ← Vision, documentos, audio → texto + Claude
 module-14-fine-tuning/        ← Cuándo (no) entrenar; LoRA en modelos abiertos
 ```

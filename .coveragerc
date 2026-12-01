@@ -10,6 +10,8 @@ include =
     module-06-rag-memory/examples/06_agentic_rag.py
     module-06-rag-memory/examples/07_memory_architecture.py
     module-08-mcp/examples/03_operation_catalog.py
+    module-12-background-agents/examples/04_durable_tasks.py
+    module-12-background-agents/examples/05_channel_adapters.py
 
 [report]
 fail_under = 80

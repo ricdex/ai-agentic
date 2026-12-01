@@ -520,3 +520,88 @@ Código del retry:
 ---
 
 Ver el [README principal](./README.md) para los conceptos y el checklist de producción.
+
+---
+
+## Ejemplo 4 — Estado durable: pausar, esperar y reanudar
+
+**Archivo:** `examples/04_durable_tasks.py` · **Tests:** `tests/test_durable_tasks.py`
+
+Un deploy de `payments-api` con 4 pasos: build, pregunta (¿staging o production?), rollout (requiere aprobación) y notificación. En el camino: el proceso muere justo después del efecto del build, el humano responde horas después y la notificación falla con un 503. Sin API key ni red; el store son archivos JSON en un directorio temporal.
+
+```bash
+python examples/04_durable_tasks.py
+```
+
+**Output:**
+
+```
+=== 1. Arranca la tarea; el proceso muere después del efecto del primer paso ===
+  crash · estado en el store: running, cursor=0
+
+=== 2. Otro worker reanuda desde el checkpoint ===
+  estado: waiting_human · pregunta: ¿Despliego en staging o en production? ['staging', 'production']
+
+=== 3. El humano responde (horas después, desde Slack) ===
+  estado: waiting_human · acción pendiente: deploy.rollout (rollout a producción)
+
+=== 4. Aprobación con fingerprint; el paso siguiente falla con 503 ===
+  estado: waiting_api · retry_at: 2026-11-30T13:00:30+00:00 · fallas: 1
+
+=== 5. El scheduler reanuda cuando vence el backoff ===
+  tick antes de tiempo: []
+  tick después:         ['t-001']
+  estado final: completed · checkpoints: 12 · aprobaciones: [('lucia', True)]
+  efectos en la API externa: ['deploy.build', 'deploy.rollout', 'status.notify']  (deploy.build se pidió 2 veces, ocurrió 1)
+  mensajes al outbox: ['question', 'pending_action', 'done']
+```
+
+**Qué muestra:**
+- **Crash entre efecto y checkpoint:** el build ya ocurrió pero el cursor sigue en 0. Un proceso nuevo reanuda y repite el paso con la **misma clave** `t-001:0`; la API la reconoce y no hace un segundo build. Sin esa clave, el checkpoint solo garantiza at-least-once.
+- **Dos esperas humanas distintas:** la pregunta (la inicia el agente) y la aprobación (la impone la política). Las dos son estados guardados, no procesos bloqueados.
+- **Fingerprint:** la aprobación corresponde a esos args exactos; una decisión con otro fingerprint se rechaza.
+- **Backoff exponencial:** el 503 deja la tarea en `waiting_api`; un `tick` antes de `retry_at` no hace nada y uno posterior la completa.
+- 12 checkpoints para 4 pasos: cada transición queda persistida.
+
+---
+
+## Ejemplo 5 — Adaptadores de canal: el agente no pertenece a Slack
+
+**Archivo:** `examples/05_channel_adapters.py` · **Tests:** `tests/test_channel_adapters.py`
+
+Reusa el runtime del Ejemplo 4 detrás de un `AgentGateway`. Bob pide un deploy por Slack; la aprobación la da Lucía por teléfono.
+
+```bash
+python examples/05_channel_adapters.py
+```
+
+**Output:**
+
+```
+=== 1. Bob pide un deploy desde Slack (evento normalizado) ===
+  event.actor='bob' event.surface='slack' event.conversation='C-deploys'
+  estado: waiting_human · Slack recibe: ¿Staging o production?
+
+=== 2. Bob responde con el botón de Slack ===
+  pendiente: pending_action deploy.rollout
+
+=== 3. La MISMA acción pendiente en cada superficie ===
+  slack    → botones: ['Aprobar', 'Rechazar']
+  teams    → card con: ['Aprobar', 'Rechazar']
+  whatsapp → botones: ['Aprobar', 'Rechazar']
+  voz      → 'Necesito aprobación para deploy.rollout(service=payments-api, pods=3): rollout. Decí sí para confirmar o no para cancelar.'
+
+=== 4. Bob intenta aprobar (no tiene permiso) ===
+  rechazado: bob no tiene approve:deploy
+
+=== 5. Lucía aprueba por TELÉFONO; la tarea había empezado en Slack ===
+  decisión normalizada: approved=True · estado: completed
+  aviso final en la superficie de origen (slack): Listo: tarea t-001 completada.
+  aprobaciones registradas: [('lucia', True)]
+```
+
+**Qué muestra:**
+- El evento de Slack se normaliza (`actor='bob'`, no `U02BOB`): el runtime nunca ve un payload de Slack.
+- La pregunta y la acción pendiente salen por el **outbox** y se renderizan en la superficie de origen; la misma acción se ve como botones, card o frase hablada según el canal.
+- **El permiso es de la identidad, no del canal:** Bob puede responder la pregunta pero no aprobar el rollout.
+- **Cambio de superficie:** Lucía aprueba por voz ("Sí, dale" se interpreta contra la acción pendiente de esa llamada) y el aviso final vuelve a Slack, donde empezó la tarea.
