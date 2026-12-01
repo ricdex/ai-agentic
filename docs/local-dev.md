@@ -42,9 +42,11 @@ Algunos ejemplos separan la lógica pura (patrones de agente, context engineerin
 |---|---|
 | `module-02-workflow-design/examples/agent_patterns.py`, `code_execution.py` | `module-02-workflow-design/tests/` |
 | `module-03-dev-workflows/examples/context_manager.py` | `module-03-dev-workflows/tests/` |
+| `module-04-runtime-adaptability/examples/selection_layer.py` | `module-04-runtime-adaptability/tests/` |
 | `module-05-production/examples/guardrails.py` | `module-05-production/tests/` |
 | `module-06-rag-memory/examples/05_advanced_retrieval.py`, `06_agentic_rag.py`, `07_memory_architecture.py` | `module-06-rag-memory/tests/` |
 | `module-08-mcp/examples/03_operation_catalog.py` | `module-08-mcp/tests/` |
+| `module-10-evals/examples/04_harness_metrics.py` | `module-10-evals/tests/` |
 | `module-12-background-agents/examples/04_durable_tasks.py`, `05_channel_adapters.py` | `module-12-background-agents/tests/` |
 
 Desde la raíz del repo:

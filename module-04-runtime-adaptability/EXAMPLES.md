@@ -492,4 +492,45 @@ Tarea [CRÍTICO]: Optimizar la query de pagos que está causando timeouts
 
 ---
 
+## Ejemplo 4 — Capa de selección: clasificar, rankear y rutear sin generar
+
+**Archivo:** [`examples/selection_layer.py`](./examples/selection_layer.py) · tests en [`tests/test_selection_layer.py`](./tests/test_selection_layer.py)
+
+```bash
+python examples/selection_layer.py          # sin API key: solo reglas
+ANTHROPIC_API_KEY=... python examples/selection_layer.py   # suma Haiku con enum y la cascada
+```
+
+### Output (sin API key)
+
+```
+=== 1. Clasificar: ¿quién decide el tipo de tarea? ===
+reglas   accuracy=80%  abstenciones=2  latencia≈0.00 ms
+   esperado=faq        obtenido=None  ×1
+   esperado=extraccion obtenido=None  ×1
+   (sin ANTHROPIC_API_KEY: se omite el selector Haiku y la cascada)
+
+=== 2. Rankear: 40 memorias recuperadas, ¿cuáles entran? ===
+   m6  0.50  Rollback de producción: revertir el tag y re-ejecutar el pipeline de deploy
+   m3  0.33  El deploy a producción requiere aprobación de un maintainer
+   descartadas por score bajo: 38, por presupuesto: 0
+   tokens inyectados: 34 de 584 recuperados
+
+=== 3. Rutear: ¿esta tarea necesita el modelo grande? ===
+   ¿Cuál es el horario de soporte?                      → sin LLM            (respuesta fija para 'horario': sin LLM)
+   Extraé los campos de esta factura en JSON            → claude-haiku-5-5   (salida estructurada acotada)
+   Hay un bug en la función de descuentos               → claude-sonnet-5-5  (código acotado)
+   Hay un bug en el endpoint de pagos en producción     → claude-opus-5-5    (toca algo de alto riesgo)
+   Diseñá la arquitectura de colas para el nuevo checko → claude-opus-5-5    (razonamiento abierto o input largo)
+```
+
+### Qué observar
+
+- Las reglas aciertan 80% gratis y **se abstienen** en 2 casos ("cuánto cuesta el plan", "el total y la fecha de este recibo"). Abstenerse es mejor que adivinar: esos casos son los que la cascada sube a Haiku.
+- De 40 memorias recuperadas entran 2: 34 tokens en vez de 584. Retrieval trajo candidatos; la selección decidió qué paga contexto.
+- El mismo "bug" va a Sonnet o a Opus según toque pagos en producción: el riesgo pesa más que el tipo de tarea.
+- La FAQ con plantilla se responde **sin LLM**. La decisión más barata es no llamar al modelo.
+
+---
+
 Ver el [README principal](./README.md) para las variables de runtime y los criterios de decisión dinámicos.

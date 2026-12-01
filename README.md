@@ -96,7 +96,7 @@ module-00-developer-workflow/ ← Setup, CONTEXT.md, TDD, diagnóstico, handoffs
 module-01-fundamentals/       ← Qué es un agente de verdad
 module-02-workflow-design/    ← Loops, coordinación, plan-and-execute, reflection, subagentes
 module-03-dev-workflows/      ← Agentes que mueven producto + context engineering
-module-04-runtime-adaptability/ ← Decisiones dinámicas en runtime
+module-04-runtime-adaptability/ ← Decisiones dinámicas en runtime, capa de selección y routing de modelos
 module-05-production/         ← Observabilidad, costos, seguridad y guardrails
 final-project/                ← Software Factory: Issue → Triage → Implement → Review → PR
 
@@ -105,7 +105,7 @@ module-06-rag-memory/         ← RAG (hybrid, rerank, agentic), embeddings, arq
 module-07-structured-outputs/ ← Schema enforcement, Pydantic, extracción
 module-08-mcp/                ← Model Context Protocol + descubrimiento progresivo de tools
 module-09-streaming/          ← Streaming, TTFT, SSE para frontend
-module-10-evals/              ← Eval suites, LLM-as-Judge, regresiones en CI
+module-10-evals/              ← Eval suites, LLM-as-Judge, regresiones en CI, métricas del harness
 module-11-deployment/         ← Lambda, containers, IaC, secrets, health checks
 module-12-background-agents/  ← Workers, queues, estado durable, adaptadores de canal
 module-13-multimodal/         ← Vision, documentos, audio → texto + Claude

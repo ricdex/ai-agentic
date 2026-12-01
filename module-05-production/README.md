@@ -43,6 +43,17 @@ Trace: solve_issue(issue_id=456)
 
 Sin esto, cuando un agente falla no sabés si fue el modelo, una herramienta, o la lógica de orquestación.
 
+**La unidad es la trayectoria, no el request.** El monitoreo clásico pregunta si el request respondió, cuánto tardó y si hubo un 500. En un agente con harness completo hace falta además:
+
+- qué creyó el agente que era la tarea;
+- qué memorias se recuperaron y cuáles entraron al contexto;
+- qué skill se cargó, qué capability se eligió y qué operaciones se intentaron;
+- qué decisiones de política saltaron, qué aprobaciones se pidieron y quién las dio;
+- qué código corrió en el sandbox, qué falló y cómo se recuperó;
+- cuánto costó todo y si el resultado cumplió el objetivo.
+
+[`module-10-evals/examples/04_harness_metrics.py`](../module-10-evals/examples/04_harness_metrics.py) trae un `TrajectoryRecorder` con un tipo de evento para cada una de esas decisiones (`retrieval`, `operation_load`, `tool_call`, `policy`, `approval`, `ask_human`, `code_run`, `llm`, `error`, `recovery`). En producción esos eventos van como spans a Langfuse u OpenTelemetry; las mismas trayectorias alimentan las métricas del harness de [M10 §10.8](../module-10-evals/README.md#108-medir-el-sistema-no-solo-el-modelo-métricas-del-harness).
+
 ---
 
 ## 5.2 Langfuse: observabilidad open-source para agentes
@@ -284,6 +295,7 @@ Un clasificador de injection (un LLM chico que puntúa el riesgo del input) suma
 Antes de poner un agente en producción:
 
 - [ ] Trazabilidad completa (cada llamada loggea trace_id, tokens, latencia)
+- [ ] Trayectoria completa por tarea: memorias, operaciones cargadas, políticas, aprobaciones, errores y recuperación
 - [ ] Límite de iteraciones en todos los loops
 - [ ] Timeout en todas las herramientas
 - [ ] Path sandboxing para herramientas de filesystem

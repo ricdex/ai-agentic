@@ -10,6 +10,7 @@
 2. Escribí una política simple: permisos, presupuesto, timeout y condición de escalamiento por entorno.
 3. Probá un caso de baja confianza o presupuesto agotado; el resultado esperado es parar o escalar, no insistir.
 4. Solo después añadí routing dinámico de modelos o reasoning más costoso.
+5. Ejecutá `examples/selection_layer.py`: clasificar, rankear y rutear sin pedirle al modelo grande que escriba nada (§4.6).
 
 **Objetivo al terminar:** cada acción sensible tiene una política explícita, no una instrucción vaga en el prompt.
 
@@ -185,6 +186,40 @@ Si el agente reporta confianza < 0.7 en un contexto crítico, el sistema escala 
 
 ---
 
+## 4.6 Selección sin generación (y routing de modelos)
+
+Un harness toma decenas de decisiones chicas por tarea: ¿qué namespace de memoria busco? ¿qué capability es relevante? ¿qué operación cargo? ¿cuáles de los 40 candidatos recuperados merecen contexto? ¿esta tarea necesita el modelo grande? Son problemas de **clasificación, ranking y routing**, no de escritura. Que el modelo de frontera *pueda* hacerlos no significa que deba ser el clasificador, router, reranker y juez de relevancia de cada decisión interna.
+
+La pregunta útil no es "¿qué modelo uso?" sino **"¿esto es un problema de generación o de selección acotada?"**
+
+```
+candidatos recuperados  →  selección / reranking   →  lo que entra al contexto
+operaciones candidatas  →  selección / scoring     →  lo que vale la pena cargar
+request entrante        →  clasificación           →  ruta / modelo / política
+```
+
+Retrieval responde qué *podría* ser relevante; la capa de selección decide qué *entra*. Esa capa va **antes** del modelo principal y achica el espacio de decisión:
+
+| Opción | Costo / latencia | Cuándo |
+|---|---|---|
+| Regla determinística (keywords, regex, tabla) | ~0 | El espacio es chico y estable; casos obvios |
+| Similitud de embeddings / léxica | bajo | Rankear candidatos contra una query |
+| Cross-encoder o clasificador entrenado | bajo, requiere datos | Volumen alto, etiquetas fijas |
+| Modelo de decisión o LLM chico con **enum** | medio | Etiquetas definidas en runtime, sin entrenar |
+| Modelo de frontera | alto | Solo cuando la decisión requiere razonar |
+
+Patrones que usa `selection_layer.py`:
+
+- **Espacio de respuestas cerrado.** El selector LLM usa structured outputs con `"enum": [etiquetas]`: no puede inventar una categoría, y el harness igual valida que la etiqueta exista.
+- **Cascada.** Reglas primero; si se abstienen o su confianza está bajo el umbral, sube al modelo chico; si tampoco, un fallback conservador. Lo barato resuelve lo obvio.
+- **Selección bajo presupuesto.** Score mínimo + top-k + tope de tokens. La función de score es el slot intercambiable (léxico, embeddings, reranker); la política queda en el harness.
+- **Routing de modelos.** `tarea → clasificación → capacidad requerida → modelo`. Una FAQ con plantilla no necesita LLM; una extracción va a Haiku; código acotado a Sonnet; alto riesgo o razonamiento abierto a Opus. El riesgo siempre gana sobre el atajo barato.
+- **Medí cada selector con tus datos.** `evaluate_selector` da accuracy, abstenciones y matriz de confusión sobre un dataset etiquetado. Un modelo especializado que no le gana a tu baseline solo suma latencia.
+
+> **No es un blueprint.** Si tenés 5 tools y un modelo que resuelve todo bien, el routing dinámico es complejidad gratuita. La capa de selección se justifica cuando el volumen, el costo o el tamaño del espacio de candidatos lo piden.
+
+---
+
 ## Ejemplos con output
 
 El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md](./EXAMPLES.md):
@@ -194,6 +229,7 @@ El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md]
 | [01 — Stage-aware agent](./EXAMPLES.md#ejemplo-1--stage-aware-agent-mismo-agente-comportamiento-diferente) | Dev → Haiku libre; producción + crítico → escala; 3 fallos → cambia approach |
 | [02 — Extended thinking](./EXAMPLES.md#ejemplo-2--extended-thinking-para-bugs-complejos) | Race condition resuelta con thinking de 47 líneas donde 2 fixes anteriores fallaron |
 | [03 — Confidence threshold](./EXAMPLES.md#ejemplo-3--confidence-threshold-el-agente-sabe-cuándo-no-sabe) | Confianza 95% → procede; confianza 25% + crítico → escala con razón específica |
+| [04 — Capa de selección](./EXAMPLES.md#ejemplo-4--capa-de-selección-clasificar-rankear-y-rutear-sin-generar) | Reglas 80% con 2 abstenciones → cascada; 40 memorias → 2 entran (34 de 584 tokens); FAQ sin LLM, pagos en prod a Opus |
 
 ---
 

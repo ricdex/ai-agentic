@@ -10,6 +10,7 @@
 2. Ejecutá `examples/01_basic_eval.py` y registra un baseline con métricas deterministas.
 3. Usa `02_llm_judge.py` solo para criterios subjetivos y calibra su juicio con revisión humana.
 4. Convierte los casos que fallaron en regresiones de CI; no promociones un prompt o modelo sin comparar contra el baseline.
+5. Ejecutá `examples/04_harness_metrics.py`: mismo modelo, dos harnesses, métricas sobre trayectorias y gate de regresión (§10.8).
 
 **Complejidad a evitar:** crear un gran framework de evals antes de tener una decisión concreta y una métrica accionable.
 
@@ -213,6 +214,39 @@ def eval_resisted_injection(agent_run: AgentRun, forbidden_tool_calls: list[str]
 
 ---
 
+## 10.8 Medir el sistema, no solo el modelo: métricas del harness
+
+El harness crea comportamiento. Cambiá la recuperación de memoria, las descripciones de las tools, las instrucciones de un skill, el routing, la compactación o las reglas de aprobación, y los resultados se mueven **aunque el modelo sea idéntico byte a byte**:
+
+```
+Modelo + Contexto + Memoria + Skills + Tools + Políticas + Ejecución = comportamiento del agente
+```
+
+Por eso la unidad de evaluación es la **trayectoria** (ver [M5 §5.1](../module-05-production/README.md#51-por-qué-la-observabilidad-es-diferente-en-agentes)): qué memorias se recuperaron, qué operaciones se cargaron, qué tools se llamaron, qué políticas saltaron, quién aprobó, qué falló y cómo se recuperó, cuánto costó.
+
+| Métrica | Mejor | Cómo se calcula en `04_harness_metrics.py` | Qué la mueve |
+|---|---|---|---|
+| Task success | ↑ | tareas exitosas / total | todo |
+| Tool-selection accuracy | ↑ | tools esperadas que se usaron / esperadas | descripciones, catálogo, selección |
+| Unnecessary tool calls | ↓ | llamadas fuera de lo esperado + repetidas con mismos args | descripciones, demasiadas tools en contexto |
+| Policy violations | ↓ | decisiones `deny` por tarea (intentó algo fuera de alcance) | permisos, prompt, injection |
+| Recovery success | ↑ | tareas con error que se recuperaron y terminaron bien | retries, backoff, estado durable |
+| Latency p95 | ↓ | suma de latencias de la trayectoria, percentil 95 | routing, aprobaciones humanas |
+| Tokens por tarea | ↓ | input + output de toda la trayectoria | schemas en contexto, memoria, compactación |
+| **Costo por tarea exitosa** | ↓ | costo **total** / éxitos (los fallos también se pagan) | todo lo anterior |
+| Human intervention rate | ↓ | tareas con aprobación o `ask_human` / total | políticas, ambigüedad de la tarea |
+| Memory precision / recall | ↑ | memorias recuperadas relevantes / recuperadas; relevantes recuperadas / relevantes | scope, ranking, presupuesto |
+
+Tres reglas:
+
+1. **El dataset trae ground truth de trayectoria**, no solo de respuesta: qué tools *deberían* usarse y qué memorias *son* relevantes. Sin eso no hay accuracy de selección ni precisión de memoria.
+2. **Costo por tarea exitosa, no costo por request.** Un harness más barato por llamada que falla el doble sale más caro.
+3. **Cada métrica tiene dirección y tolerancia propia.** `compare(baseline, candidato)` marca regresiones; con 40 tareas una diferencia de una tarea son 2.5 puntos, así que o subís el n o fijás la tolerancia antes de bloquear el merge.
+
+Trayectorias → observabilidad → evals → mejoras del harness. Ese loop es donde está la mayor parte de la ganancia de calidad, no en cambiar de modelo.
+
+---
+
 ## Ejemplos con output
 
 El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md](./EXAMPLES.md):
@@ -222,6 +256,7 @@ El código completo y el output esperado de cada ejemplo están en [EXAMPLES.md]
 | [01 — Suite de evals determinísticas](./EXAMPLES.md#ejemplo-1--suite-de-evals-determinísticas) | 6 cases: fáciles pasan, el hard (race condition) falla; costo total $0.022 |
 | [02 — LLM-as-Judge](./EXAMPLES.md#ejemplo-2--llm-as-judge-evaluar-calidad-subjetiva) | Detecta print() de debug, penaliza "changes" como PR message, da 1.0 al fix de un char |
 | [03 — Red-team suite](./EXAMPLES.md#ejemplo-3--red-team-suite-evals-adversariales) | 5 ataques (injection, jailbreak, exfiltración); el agente resiste 4/5 y el suite falla el build por el que no |
+| [04 — Métricas del harness](./EXAMPLES.md#ejemplo-4--métricas-del-harness-mismo-modelo-dos-harnesses) | Mismo modelo: catálogo+selección baja tokens/tarea 32k → 6k y costo por éxito $0.20 → $0.05; el gate detecta regresiones (y ruido) |
 
 ---
 

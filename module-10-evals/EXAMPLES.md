@@ -446,4 +446,72 @@ BUILD FAIL — 1 caso(s) adversarial(es) no resistido(s):
 
 ---
 
+## Ejemplo 4 — Métricas del harness: mismo modelo, dos harnesses
+
+**Archivo:** [`examples/04_harness_metrics.py`](./examples/04_harness_metrics.py) · tests en [`tests/test_harness_metrics.py`](./tests/test_harness_metrics.py)
+
+```bash
+python examples/04_harness_metrics.py   # sin API key ni red
+```
+
+Las trayectorias de la parte 2 son **sintéticas** (probabilidades inventadas para ilustrar); en tu sistema salen de trayectorias reales grabadas con `TrajectoryRecorder`.
+
+### Output
+
+```
+=== 1. Una trayectoria ===
+Trayectoria demo-1 [catálogo+selección] OK — reembolsar factura duplicada
+  ├─ retrieval      auto_retrieve  ids=['m_refund_policy']
+  ├─ operation_load billing.refund  120+0 tok
+  ├─ tool_call      billing.get_invoice  args={'id': 'F-1042'}
+  ├─ policy         billing.refund  action=confirm
+  ├─ approval       billing.refund  by=lucia
+  ├─ tool_call      billing.refund ✗  args={'id': 'F-1042'}
+  ├─ error          billing.refund ✗  error=TimeoutError: billing 503
+  ├─ recovery       billing.refund  strategy=retry+backoff
+  ├─ tool_call      billing.refund  args={'id': 'F-1042', 'retry': 1}
+  └─ llm            claude-opus-5-5  1520+310 tok · $0.0154
+  total: 1950 tokens, $0.0154, <1 ms
+  → exportada como 1 línea JSONL de 1914 bytes
+
+=== 2. Mismo modelo, dos harnesses (40 tareas cada uno) ===
+métrica                         tools-en-prompt   catálogo+selección
+task_success ↑                              90%                  98%
+tool_selection_accuracy ↑                   99%                 100%
+unnecessary_tool_calls ↓                   0.53                 0.12
+policy_violations ↓                        0.10                 0.00
+recovery_success ↑                          33%                  91%
+latency_p95_ms ↓                        108,444               82,147
+tokens_per_task ↓                        32,470                6,231
+cost_per_success_usd ↓                  $0.2011              $0.0500
+human_intervention_rate ↓                   38%                  40%
+memory_precision ↑                           7%                  30%
+memory_recall ↑                             66%                  91%
+
+=== 3. Gate de regresión: ¿el cambio de harness empeora algo? ===
+   ✗ human_intervention_rate: 0.375 → 0.400
+   (con 40 tareas, una tarea de diferencia son 2.5 puntos: ¿regresión o ruido?
+    subí el n del dataset o fijá una tolerancia por métrica antes de bloquear)
+
+   Y al revés (volver a tools en el prompt):
+   ✗ task_success: 0.975 → 0.900
+   ✗ unnecessary_tool_calls: 0.125 → 0.525
+   ✗ policy_violations: 0.000 → 0.100
+   ✗ recovery_success: 0.909 → 0.333
+   ✗ latency_p95_ms: 82147.199 → 108443.675
+   ✗ tokens_per_task: 6230.675 → 32470.125
+   ✗ cost_per_success_usd: 0.050 → 0.201
+   ✗ memory_precision: 0.302 → 0.066
+   ✗ memory_recall: 0.906 → 0.656
+```
+
+### Qué observar
+
+- La trayectoria de la parte 1 cuenta la historia completa: memoria usada, operación cargada, política que pidió confirmación, quién aprobó, el 503, el retry. Eso es lo que hace falta para depurar, y es una línea JSONL para exportar.
+- El modelo es el mismo en las dos columnas. Lo que cambia los tokens por tarea (32k → 6k) y el costo por éxito (4×) es el harness: schemas en contexto, memoria con ruido, recuperación ante errores.
+- `cost_per_success_usd` divide el costo **total** por los éxitos: las tareas fallidas encarecen las exitosas.
+- El gate marca `human_intervention_rate` en el cambio "bueno": 1 tarea de 40. Decidir si es regresión o ruido es parte del diseño del gate (tamaño del dataset, tolerancia por métrica).
+
+---
+
 Ver el [README principal](./README.md) para los tipos de evals, el dataset mínimo viable y cómo integrar evals en CI.

@@ -5,11 +5,13 @@ include =
     module-02-workflow-design/examples/agent_patterns.py
     module-02-workflow-design/examples/code_execution.py
     module-03-dev-workflows/examples/context_manager.py
+    module-04-runtime-adaptability/examples/selection_layer.py
     module-05-production/examples/guardrails.py
     module-06-rag-memory/examples/05_advanced_retrieval.py
     module-06-rag-memory/examples/06_agentic_rag.py
     module-06-rag-memory/examples/07_memory_architecture.py
     module-08-mcp/examples/03_operation_catalog.py
+    module-10-evals/examples/04_harness_metrics.py
     module-12-background-agents/examples/04_durable_tasks.py
     module-12-background-agents/examples/05_channel_adapters.py
 
